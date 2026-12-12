@@ -5,16 +5,60 @@ PDF Processing Utility Functions
 
 import json
 import logging
-from typing import Dict, Any, List, Optional
+from contextlib import contextmanager
+from typing import Dict, Any, Iterator, List, Optional
 
-from PyPDF2 import PdfReader
-from PyPDF2.generic import (
+from pypdf import PdfReader, apply_configuration
+from pypdf.generic import (
     ArrayObject,
     DictionaryObject,
+    EncodedStreamObject,
     IndirectObject,
     NameObject,
+    StreamObject,
     TextStringObject,
 )
+
+from ..config.settings import settings
+
+_FONT_STREAM_KEYS = ("/ToUnicode", "/Encoding")
+_FONT_FILE_KEYS = ("/FontFile", "/FontFile2", "/FontFile3")
+
+
+class DecodeLimitExceeded(MemoryError):
+    """
+    Stops text extraction once a decode or output limit is reached.
+
+    Subclasses MemoryError because pypdf swallows other exceptions raised
+    while it extracts text from form XObjects, and keeps going.
+    """
+
+
+@contextmanager
+def bounded_stream_decoding() -> Iterator[None]:
+    """Cap the decoded size of every stream pypdf decodes in this context."""
+    limit = settings.get_max_decoded_stream_bytes()
+    with apply_configuration(
+        zlib_maximum_output_length=limit,
+        lzw_maximum_output_length=limit,
+        run_length_maximum_output_length=limit,
+        brotli_maximum_output_length=limit,
+        jbig2_maximum_output_length=limit,
+        array_based_stream_maximum_output_length=limit,
+    ):
+        yield
+
+
+class TextBudget:
+    """Number of text characters a request may still extract."""
+
+    def __init__(self, max_chars: Optional[int] = None):
+        self.remaining = settings.get_max_extracted_text_chars() if max_chars is None else max_chars
+
+    def take(self, count: int) -> None:
+        self.remaining -= count
+        if self.remaining < 0:
+            raise DecodeLimitExceeded("Extracted text exceeds the per-request limit")
 
 
 class PDFUtils:
@@ -62,14 +106,98 @@ class PDFUtils:
             self.logger.error(f"Failed to get document basic information: {e}")
             return {"error": str(e)}
     
-    def extract_text_from_page(self, reader: PdfReader, page_number: int) -> Dict[str, Any]:
+    def _font_streams(self, font) -> Iterator[StreamObject]:
+        font = self.dereference_object(font)
+        if not isinstance(font, DictionaryObject):
+            return
+        for key in _FONT_STREAM_KEYS:
+            stream = self.dereference_object(font.get(key))
+            if isinstance(stream, StreamObject):
+                yield stream
+        descriptor = self.dereference_object(font.get("/FontDescriptor"))
+        if isinstance(descriptor, DictionaryObject):
+            for key in _FONT_FILE_KEYS:
+                stream = self.dereference_object(descriptor.get(key))
+                if isinstance(stream, StreamObject):
+                    yield stream
+        descendants = self.dereference_object(font.get("/DescendantFonts"))
+        if isinstance(descendants, ArrayObject):
+            for descendant in descendants:
+                descendant = self.dereference_object(descendant)
+                if descendant is not font:
+                    yield from self._font_streams(descendant)
+
+    def _text_streams(self, page) -> Iterator[StreamObject]:
+        """
+        Yield the streams text extraction decodes for this page.
+
+        Content streams in a /Contents array are yielded once per entry, because
+        pypdf concatenates them. Resource streams are yielded once each.
+        """
+        contents = self.dereference_object(page.get("/Contents"))
+        if isinstance(contents, ArrayObject):
+            for item in contents:
+                item = self.dereference_object(item)
+                if isinstance(item, StreamObject):
+                    yield item
+        elif isinstance(contents, StreamObject):
+            yield contents
+
+        seen = set()
+        pending = [self.dereference_object(page.get("/Resources"))]
+        while pending:
+            resources = pending.pop()
+            if not isinstance(resources, DictionaryObject) or id(resources) in seen:
+                continue
+            seen.add(id(resources))
+            fonts = self.dereference_object(resources.get("/Font"))
+            if isinstance(fonts, DictionaryObject):
+                for font in fonts.values():
+                    for stream in self._font_streams(font):
+                        if id(stream) not in seen:
+                            seen.add(id(stream))
+                            yield stream
+            xobjects = self.dereference_object(resources.get("/XObject"))
+            if isinstance(xobjects, DictionaryObject):
+                for xobject in xobjects.values():
+                    xobject = self.dereference_object(xobject)
+                    if (
+                        isinstance(xobject, StreamObject)
+                        and xobject.get("/Subtype") == "/Form"
+                        and id(xobject) not in seen
+                    ):
+                        seen.add(id(xobject))
+                        yield xobject
+                        pending.append(self.dereference_object(xobject.get("/Resources")))
+
+    def _decode_text_streams(self, page, decoded: List[StreamObject]) -> None:
+        """Decode every stream text extraction reads, within the per-page budget."""
+        remaining = settings.get_max_decoded_page_bytes()
+        for stream in self._text_streams(page):
+            decoded.append(stream)
+            remaining -= len(stream.get_data())
+            if remaining < 0:
+                raise DecodeLimitExceeded(
+                    f"Decoded page content exceeds the limit of {settings.max_decoded_page_mb} MB"
+                )
+
+    def extract_text_from_page(
+        self, reader: PdfReader, page_number: int, text_budget: Optional[TextBudget] = None
+    ) -> Dict[str, Any]:
         """Extract text from specified page"""
+        decoded: List[StreamObject] = []
         try:
             if page_number >= len(reader.pages):
                 return {"error": f"Page number out of range: {page_number}"}
             
+            if text_budget is None:
+                text_budget = TextBudget()
             page = reader.pages[page_number]
-            text_content = page.extract_text()
+            with bounded_stream_decoding():
+                self._decode_text_streams(page, decoded)
+                text_content = page.extract_text(
+                    visitor_text=lambda text, *_: text_budget.take(len(text))
+                )
             
             # Get page information
             mediabox = page.mediabox if hasattr(page, 'mediabox') else None
@@ -87,6 +215,11 @@ class PDFUtils:
         except Exception as e:
             self.logger.error(f"Failed to extract page text: {e}")
             return {"error": str(e)}
+        finally:
+            # The cached reader would otherwise keep every decoded stream alive.
+            for stream in decoded:
+                if isinstance(stream, EncodedStreamObject):
+                    stream.decoded_self = None
     
     def parse_trailer_object(self, reader: PdfReader) -> Dict[str, Any]:
         """Parse PDF Trailer object"""

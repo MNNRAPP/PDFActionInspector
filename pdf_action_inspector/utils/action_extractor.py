@@ -7,14 +7,16 @@ import json
 import logging
 from typing import Dict, Any, List, Optional
 
-from PyPDF2 import PdfReader
-from PyPDF2.generic import (
+from pypdf import PdfReader
+from pypdf.generic import (
     ArrayObject,
     DictionaryObject,
     IndirectObject,
     NameObject,
     TextStringObject,
 )
+
+from .pdf_utils import bounded_stream_decoding
 
 
 class ActionExtractor:
@@ -542,7 +544,9 @@ class ActionExtractor:
                     try:
                         js_obj = js_code.get_object()
                         if hasattr(js_obj, 'get_data'):
-                            action_info["javascript_code"] = js_obj.get_data().decode('utf-8', errors='ignore')
+                            with bounded_stream_decoding():
+                                js_bytes = js_obj.get_data()
+                            action_info["javascript_code"] = js_bytes.decode('utf-8', errors='ignore')
                     except:
                         action_info["javascript_code"] = "Could not extract JS code"
             

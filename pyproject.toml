@@ -29,7 +29,7 @@ classifiers = [
 ]
 keywords = ["pdf", "security", "analysis", "javascript", "actions", "mcp", "model-context-protocol"]
 dependencies = [
-    "PyPDF2>=3.0.0",
+    "pypdf>=7.3.1,<8",
     "fastmcp>=2.0.0",
 ]
 
@@ -64,5 +64,5 @@ python_classes = ["Test*"]
 python_functions = ["test_*"]
 addopts = "-v --tb=short"
 filterwarnings = [
-    "ignore::DeprecationWarning:PyPDF2.*"
+    "ignore::DeprecationWarning:pypdf.*"
 ]

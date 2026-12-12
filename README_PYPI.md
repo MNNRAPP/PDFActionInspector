@@ -106,7 +106,7 @@ The tool applies security policies to identify patterns such as:
 ## Requirements
 
 - Python 3.10+
-- PyPDF2 for PDF parsing
+- pypdf for PDF parsing
 - FastMCP for MCP protocol support
 
 ## License

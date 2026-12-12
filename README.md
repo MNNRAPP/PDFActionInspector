@@ -10,7 +10,7 @@ The PDF Action Inspector follows a clean three-layer architecture:
 - **Purpose**: Business logic and PDF processing
 - **Returns**: Python native types (dict, list) for optimal performance
 - **Responsibilities**: PDF parsing, Action extraction, data validation
-- **Dependencies**: PyPDF2, custom utilities
+- **Dependencies**: pypdf, custom utilities
 
 ### 2. MCP Tools Layer (`mcp_server.py`)
 - **Purpose**: Model Context Protocol interface

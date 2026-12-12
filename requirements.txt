@@ -1,7 +1,7 @@
 # PDF Action Inspector Requirements
 
 # Core dependencies
-PyPDF2>=3.0.0
+pypdf>=7.3.1,<8
 fastmcp>=2.0.0
 
 # Build dependencies (for package development)
