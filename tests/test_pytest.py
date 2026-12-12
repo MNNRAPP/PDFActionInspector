@@ -9,10 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-# Add the src directory to the Python path
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
-
-from src.core.inspector import PDFActionInspector
+from pdf_action_inspector.core.inspector import PDFActionInspector
 
 
 class TestPDFActionInspector:
@@ -31,6 +28,9 @@ class TestPDFActionInspector:
         for pdf_path in test_files:
             if not os.path.exists(pdf_path):
                 print(f"Warning: Test PDF file not found: {pdf_path}")
+            else:
+                # Read tools only open files that were analyzed first
+                self.inspector.analyze_pdf_actions_security(pdf_path)
     
     def test_get_document_overview(self):
         """Test document overview functionality"""
