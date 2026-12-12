@@ -27,6 +27,12 @@ class Settings:
         # File size limit (MB)
         self.max_file_size_mb = int(os.getenv('MAX_PDF_FILE_SIZE_MB', '100'))
         
+        # Decoded stream limits (MB). The file size limit does not bound these:
+        # a few kilobytes of FlateDecode data can expand to gigabytes.
+        self.max_decoded_stream_mb = int(os.getenv('MAX_DECODED_STREAM_MB', '4'))
+        self.max_decoded_page_mb = int(os.getenv('MAX_DECODED_PAGE_MB', '16'))
+        self.max_extracted_text_mb = int(os.getenv('MAX_EXTRACTED_TEXT_MB', '16'))
+        
         self.logger.info(f"Configuration loaded - cache timeout: {self.cache_timeout} seconds")
     
     def get_cache_timeout_seconds(self) -> int:
@@ -36,6 +42,18 @@ class Settings:
     def get_max_file_size_bytes(self) -> int:
         """Get maximum file size (bytes)"""
         return self.max_file_size_mb * 1024 * 1024
+    
+    def get_max_decoded_stream_bytes(self) -> int:
+        """Get maximum decoded size of a single stream (bytes)"""
+        return self.max_decoded_stream_mb * 1024 * 1024
+    
+    def get_max_decoded_page_bytes(self) -> int:
+        """Get maximum total decoded size of the streams one page's text extraction reads (bytes)"""
+        return self.max_decoded_page_mb * 1024 * 1024
+    
+    def get_max_extracted_text_chars(self) -> int:
+        """Get maximum number of text characters extracted per request"""
+        return self.max_extracted_text_mb * 1024 * 1024
     
     def setup_logging(self):
         """Setup log configuration"""

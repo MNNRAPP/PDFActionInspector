@@ -9,7 +9,7 @@ import logging
 from typing import Dict, Any, Optional
 from io import BytesIO
 
-from PyPDF2 import PdfReader
+from pypdf import PdfReader
 
 from ..config.settings import settings
 from ..core.error_handler import ErrorHandler, PDFErrorType

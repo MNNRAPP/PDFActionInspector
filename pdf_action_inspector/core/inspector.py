@@ -11,7 +11,7 @@ from ..config.settings import settings
 from ..config.policies import PDF_ACTION_ANALYSIS_POLICY
 from ..core.cache_manager import cache_manager
 from ..core.error_handler import error_handler, PDFProcessingError
-from ..utils.pdf_utils import pdf_utils
+from ..utils.pdf_utils import TextBudget, pdf_utils
 from ..utils.action_extractor import action_extractor
 
 
@@ -294,8 +294,9 @@ class PDFActionInspector:
                 "pages_info": []
             }
             
+            text_budget = TextBudget()
             for page_num in pages:
-                page_info = pdf_utils.extract_text_from_page(reader, page_num)
+                page_info = pdf_utils.extract_text_from_page(reader, page_num, text_budget)
                 result["pages_info"].append(page_info)
             
             return json.dumps(result, ensure_ascii=False, indent=2)
