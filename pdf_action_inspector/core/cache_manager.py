@@ -3,16 +3,20 @@
 Cache Management Module
 """
 
+import os
+import stat
 import time
 import threading
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Set, Tuple
 from io import BytesIO
 
 from PyPDF2 import PdfReader
 
 from ..config.settings import settings
-from ..core.error_handler import ErrorHandler, PDFErrorType
+from ..core.error_handler import ErrorHandler, PDFErrorType, PDFProcessingError
+
+PATH_NOT_AUTHORIZED_MESSAGE = "Path is not authorized for reading"
 
 
 class CacheEntry:
@@ -45,6 +49,8 @@ class CacheManager:
         # Cache storage
         self._cache: Dict[str, CacheEntry] = {}
         self._file_passwords: Dict[str, str] = {}
+        # (st_dev, st_ino) of files opened by analyze_pdf_actions_security
+        self._authorized_files: Set[Tuple[int, int]] = set()
         
         # Thread lock
         self._lock = threading.RLock()
@@ -84,24 +90,58 @@ class CacheManager:
         """Generate cache key"""
         return f"{file_path}:{password or ''}"
     
-    def _load_pdf_reader(self, file_path: str, password: Optional[str] = None) -> PdfReader:
-        """Load PDF Reader"""
-        try:
-            # Check file size
-            import os
-            file_size = os.path.getsize(file_path)
-            max_size = settings.get_max_file_size_bytes()
-            
-            if file_size > max_size:
+    def _read_file_bytes(self, file_path: str, authorize: bool) -> bytes:
+        """Open the path once and read it, checking the opened file's identity.
+
+        Authorization is decided on the descriptor that is then read, so a path
+        that is swapped or retargeted between check and read cannot substitute
+        another file.
+        """
+        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(file_path, flags)
+        with os.fdopen(fd, "rb") as file:
+            st = os.fstat(file.fileno())
+            if not stat.S_ISREG(st.st_mode):
                 self.error_handler.raise_pdf_error(
-                    PDFErrorType.FILE_TOO_LARGE,
-                    f"File size exceeds limit ({file_size / 1024 / 1024:.1f}MB > {settings.max_file_size_mb}MB)",
+                    PDFErrorType.INVALID_PDF_FORMAT,
+                    "Path is not a regular file",
                     file_path
                 )
-            
-            # Read file into memory
-            with open(file_path, "rb") as file:
-                file_content = file.read()
+
+            identity = (st.st_dev, st.st_ino)
+            with self._lock:
+                if authorize:
+                    self._authorized_files.add(identity)
+                elif identity not in self._authorized_files:
+                    self.error_handler.raise_pdf_error(
+                        PDFErrorType.PATH_NOT_AUTHORIZED,
+                        f"{PATH_NOT_AUTHORIZED_MESSAGE}: only files passed to "
+                        f"analyze_pdf_actions_security can be read",
+                        file_path
+                    )
+
+            max_size = settings.get_max_file_size_bytes()
+            if st.st_size > max_size:
+                self.error_handler.raise_pdf_error(
+                    PDFErrorType.FILE_TOO_LARGE,
+                    f"File size exceeds limit ({st.st_size / 1024 / 1024:.1f}MB > {settings.max_file_size_mb}MB)",
+                    file_path
+                )
+
+            file_content = file.read(max_size + 1)
+            if len(file_content) > max_size:
+                self.error_handler.raise_pdf_error(
+                    PDFErrorType.FILE_TOO_LARGE,
+                    f"File size exceeds limit ({settings.max_file_size_mb}MB)",
+                    file_path
+                )
+            return file_content
+
+    def _load_pdf_reader(self, file_path: str, password: Optional[str] = None,
+                         authorize: bool = False) -> PdfReader:
+        """Load PDF Reader"""
+        try:
+            file_content = self._read_file_bytes(file_path, authorize)
             
             # Create PDF Reader
             reader = PdfReader(BytesIO(file_content))
@@ -112,6 +152,8 @@ class CacheManager:
             
             return reader
             
+        except PDFProcessingError:
+            raise
         except FileNotFoundError as e:
             self.error_handler.raise_pdf_error(
                 PDFErrorType.FILE_NOT_FOUND,
@@ -169,13 +211,18 @@ class CacheManager:
             file_path
         )
     
-    def get_reader(self, file_path: str, password: Optional[str] = None) -> PdfReader:
-        """Get PDF Reader (with cache)"""
+    def get_reader(self, file_path: str, password: Optional[str] = None,
+                   authorize: bool = False) -> PdfReader:
+        """Get PDF Reader (with cache)
+
+        With authorize=True the file is opened fresh and recorded as readable.
+        Otherwise only files previously opened with authorize=True are read.
+        """
         cache_key = self._generate_cache_key(file_path, password)
         
         with self._lock:
             # Check cache
-            if cache_key in self._cache:
+            if not authorize and cache_key in self._cache:
                 entry = self._cache[cache_key]
                 entry.touch()
                 self.logger.debug(f"Cache hit: {file_path}")
@@ -183,7 +230,7 @@ class CacheManager:
             
             # Load new Reader
             self.logger.info(f"Loading new PDF: {file_path}")
-            reader = self._load_pdf_reader(file_path, password)
+            reader = self._load_pdf_reader(file_path, password, authorize)
             
             # Cache Reader
             self._cache[cache_key] = CacheEntry(reader, file_path)
@@ -223,6 +270,7 @@ class CacheManager:
                 # Clear all cache
                 self._cache.clear()
                 self._file_passwords.clear()
+                self._authorized_files.clear()
                 self.logger.info("All cache cleared")
     
     def get_cache_status(self) -> Dict[str, Any]:
