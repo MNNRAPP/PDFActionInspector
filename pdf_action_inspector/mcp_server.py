@@ -383,7 +383,7 @@ def set_pdf_password(file_path: str, password: str) -> str:
         - Successful password will be used automatically for subsequent operations
     """
     try:
-        cache_manager.set_password(file_path, password)
+        pdf_inspector.set_password(file_path, password)
         return json.dumps({
             "success": True,
             "message": f"Password verified and set for file: {file_path}",

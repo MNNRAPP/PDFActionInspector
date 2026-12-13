@@ -3,10 +3,11 @@
 Cache Management Module
 """
 
+import os
 import time
 import threading
 import logging
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, Tuple
 from io import BytesIO
 
 from PyPDF2 import PdfReader
@@ -43,7 +44,7 @@ class CacheManager:
         self.error_handler = ErrorHandler()
         
         # Cache storage
-        self._cache: Dict[str, CacheEntry] = {}
+        self._cache: Dict[Tuple[str, str], CacheEntry] = {}
         self._file_passwords: Dict[str, str] = {}
         
         # Thread lock
@@ -80,15 +81,19 @@ class CacheManager:
                 self.logger.info(f"Cleaning expired cache: {key}")
                 del self._cache[key]
     
-    def _generate_cache_key(self, file_path: str, password: Optional[str] = None) -> str:
+    @staticmethod
+    def _normalize_path(file_path: str) -> str:
+        """Resolve a path so every spelling of the same file shares one cache and password slot"""
+        return os.path.realpath(file_path)
+    
+    def _generate_cache_key(self, file_path: str, password: Optional[str] = None) -> Tuple[str, str]:
         """Generate cache key"""
-        return f"{file_path}:{password or ''}"
+        return (self._normalize_path(file_path), password or '')
     
     def _load_pdf_reader(self, file_path: str, password: Optional[str] = None) -> PdfReader:
         """Load PDF Reader"""
         try:
             # Check file size
-            import os
             file_size = os.path.getsize(file_path)
             max_size = settings.get_max_file_size_bytes()
             
@@ -157,7 +162,7 @@ class CacheManager:
                 )
         
         # Try using preset password
-        stored_password = self._file_passwords.get(file_path)
+        stored_password = self._file_passwords.get(self._normalize_path(file_path))
         if stored_password and reader.decrypt(stored_password):
             self.logger.info("Successfully decrypted with preset password")
             return
@@ -198,7 +203,7 @@ class CacheManager:
                 test_reader = self._load_pdf_reader(file_path, password)
                 
                 # If successful, store the password
-                self._file_passwords[file_path] = password
+                self._file_passwords[self._normalize_path(file_path)] = password
                 self.logger.info(f"File password set and verified: {file_path}")
                 
                 # Also cache this successful reader
@@ -215,9 +220,11 @@ class CacheManager:
         with self._lock:
             if file_path:
                 # Clear specific file cache
-                keys_to_remove = [key for key in self._cache.keys() if key.startswith(file_path + ":")]
+                normalized_path = self._normalize_path(file_path)
+                keys_to_remove = [key for key in self._cache.keys() if key[0] == normalized_path]
                 for key in keys_to_remove:
                     del self._cache[key]
+                self._file_passwords.pop(normalized_path, None)
                 self.logger.info(f"File cache cleared: {file_path}")
             else:
                 # Clear all cache

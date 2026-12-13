@@ -333,15 +333,15 @@ class PDFActionInspector:
     # Management methods
     def set_password(self, file_path: str, password: str):
         """Set file password"""
-        cache_manager.set_password(file_path, password)
+        self.cache_manager.set_password(file_path, password)
     
     def clear_cache(self, file_path: Optional[str] = None):
         """Clear cache"""
-        cache_manager.clear_cache(file_path)
+        self.cache_manager.clear_cache(file_path)
     
     def get_cache_status(self) -> Dict[str, Any]:
         """Get cache status"""
-        return cache_manager.get_cache_status()
+        return self.cache_manager.get_cache_status()
     
     # Private methods
     def _analyze_document_structure(self, reader) -> Dict[str, Any]:
