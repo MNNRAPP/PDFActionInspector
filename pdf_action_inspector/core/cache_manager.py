@@ -3,6 +3,7 @@
 Cache Management Module
 """
 
+import os
 import time
 import threading
 import logging
@@ -18,9 +19,10 @@ from ..core.error_handler import ErrorHandler, PDFErrorType
 class CacheEntry:
     """Cache Entry"""
     
-    def __init__(self, reader: PdfReader, file_path: str):
+    def __init__(self, reader: PdfReader, file_path: str, resolved_path: Optional[str] = None):
         self.reader = reader
         self.file_path = file_path
+        self.resolved_path = resolved_path or os.path.realpath(file_path)
         self.created_at = time.time()
         self.last_accessed = time.time()
         self.access_count = 0
@@ -80,6 +82,10 @@ class CacheManager:
                 self.logger.info(f"Cleaning expired cache: {key}")
                 del self._cache[key]
     
+    @staticmethod
+    def _resolve_path(file_path: str) -> str:
+        return os.path.realpath(file_path)
+
     def _generate_cache_key(self, file_path: str, password: Optional[str] = None) -> str:
         """Generate cache key"""
         return f"{file_path}:{password or ''}"
@@ -88,7 +94,6 @@ class CacheManager:
         """Load PDF Reader"""
         try:
             # Check file size
-            import os
             file_size = os.path.getsize(file_path)
             max_size = settings.get_max_file_size_bytes()
             
@@ -157,7 +162,7 @@ class CacheManager:
                 )
         
         # Try using preset password
-        stored_password = self._file_passwords.get(file_path)
+        stored_password = self._file_passwords.get(self._resolve_path(file_path))
         if stored_password and reader.decrypt(stored_password):
             self.logger.info("Successfully decrypted with preset password")
             return
@@ -186,7 +191,7 @@ class CacheManager:
             reader = self._load_pdf_reader(file_path, password)
             
             # Cache Reader
-            self._cache[cache_key] = CacheEntry(reader, file_path)
+            self._cache[cache_key] = CacheEntry(reader, file_path, self._resolve_path(file_path))
             
             return reader
     
@@ -198,12 +203,13 @@ class CacheManager:
                 test_reader = self._load_pdf_reader(file_path, password)
                 
                 # If successful, store the password
-                self._file_passwords[file_path] = password
+                resolved_path = self._resolve_path(file_path)
+                self._file_passwords[resolved_path] = password
                 self.logger.info(f"File password set and verified: {file_path}")
                 
                 # Also cache this successful reader
                 cache_key = self._generate_cache_key(file_path, password)
-                self._cache[cache_key] = CacheEntry(test_reader, file_path)
+                self._cache[cache_key] = CacheEntry(test_reader, file_path, resolved_path)
                 
             except Exception as e:
                 # Don't store invalid password, re-raise the error
@@ -214,10 +220,16 @@ class CacheManager:
         """Clear cache"""
         with self._lock:
             if file_path:
-                # Clear specific file cache
-                keys_to_remove = [key for key in self._cache.keys() if key.startswith(file_path + ":")]
+                # Clear specific file cache and its stored password, matched by
+                # resolved path so any spelling of the same file revokes access
+                resolved_path = self._resolve_path(file_path)
+                keys_to_remove = [
+                    key for key, entry in self._cache.items()
+                    if entry.resolved_path == resolved_path
+                ]
                 for key in keys_to_remove:
                     del self._cache[key]
+                self._file_passwords.pop(resolved_path, None)
                 self.logger.info(f"File cache cleared: {file_path}")
             else:
                 # Clear all cache

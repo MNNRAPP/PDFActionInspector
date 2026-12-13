@@ -134,7 +134,7 @@ The MCP server provides the following tools for PDF analysis:
 | Tool | Description |
 |------|-------------|
 | `set_pdf_password(file_path, password)` | Set password for encrypted PDF files |
-| `clear_pdf_cache(file_path)` | Clear cache for specific file or all cached files |
+| `clear_pdf_cache(file_path)` | Clear cache for specific file or all cached files, including stored passwords |
 | `get_cache_status()` | Get current cache status information |
 
 **Architecture:** The MCP tools layer returns JSON strings for external consumption, while the internal Inspector core returns Python dictionaries for better performance and type safety.
