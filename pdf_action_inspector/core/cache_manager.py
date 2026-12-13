@@ -3,6 +3,8 @@
 Cache Management Module
 """
 
+import os
+import stat
 import time
 import threading
 import logging
@@ -84,34 +86,60 @@ class CacheManager:
         """Generate cache key"""
         return f"{file_path}:{password or ''}"
     
-    def _load_pdf_reader(self, file_path: str, password: Optional[str] = None) -> PdfReader:
-        """Load PDF Reader"""
+    def _read_file_capped(self, file_path: str) -> bytes:
+        """Read a regular file into memory, never more than the configured maximum"""
+        max_size = settings.get_max_file_size_bytes()
+        
+        # O_NONBLOCK keeps the open from waiting on a FIFO with no writer; the
+        # type check below then runs on the descriptor that was actually opened.
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_NOCTTY", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        fd = os.open(file_path, flags)
         try:
-            # Check file size
-            import os
-            file_size = os.path.getsize(file_path)
-            max_size = settings.get_max_file_size_bytes()
-            
-            if file_size > max_size:
+            file_stat = os.fstat(fd)
+            if not stat.S_ISREG(file_stat.st_mode):
                 self.error_handler.raise_pdf_error(
-                    PDFErrorType.FILE_TOO_LARGE,
-                    f"File size exceeds limit ({file_size / 1024 / 1024:.1f}MB > {settings.max_file_size_mb}MB)",
+                    PDFErrorType.INVALID_PDF_FORMAT,
+                    f"Not a regular file: {file_path}",
                     file_path
                 )
             
-            # Read file into memory
-            with open(file_path, "rb") as file:
-                file_content = file.read()
+            if file_stat.st_size > max_size:
+                self._raise_file_too_large(file_path, file_stat.st_size)
             
-            # Create PDF Reader
-            reader = PdfReader(BytesIO(file_content))
-            
-            # Handle encrypted documents
-            if reader.is_encrypted:
-                self._handle_encryption(reader, file_path, password)
-            
-            return reader
-            
+            chunks = []
+            remaining = max_size + 1
+            while remaining > 0:
+                chunk = os.read(fd, min(remaining, 1024 * 1024))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+        finally:
+            os.close(fd)
+        
+        file_content = b"".join(chunks)
+        if len(file_content) > max_size:
+            self._raise_file_too_large(file_path, len(file_content))
+        
+        return file_content
+    
+    def _raise_file_too_large(self, file_path: str, file_size: int):
+        self.error_handler.raise_pdf_error(
+            PDFErrorType.FILE_TOO_LARGE,
+            f"File size exceeds limit ({file_size / 1024 / 1024:.1f}MB > {settings.max_file_size_mb}MB)",
+            file_path
+        )
+    
+    def _load_pdf_reader(self, file_path: str, password: Optional[str] = None) -> PdfReader:
+        """Load PDF Reader"""
+        try:
+            file_content = self._read_file_capped(file_path)
         except FileNotFoundError as e:
             self.error_handler.raise_pdf_error(
                 PDFErrorType.FILE_NOT_FOUND,
@@ -126,6 +154,24 @@ class CacheManager:
                 file_path,
                 e
             )
+        except OSError as e:
+            self.error_handler.raise_pdf_error(
+                PDFErrorType.INVALID_PDF_FORMAT,
+                f"PDF format error: {str(e)}",
+                file_path,
+                e
+            )
+        
+        try:
+            # Create PDF Reader
+            reader = PdfReader(BytesIO(file_content))
+            
+            # Handle encrypted documents
+            if reader.is_encrypted:
+                self._handle_encryption(reader, file_path, password)
+            
+            return reader
+            
         except Exception as e:
             if "password" in str(e).lower() or "decrypt" in str(e).lower():
                 self.error_handler.raise_pdf_error(
